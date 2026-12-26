@@ -11,11 +11,10 @@ DESIGN: Apple-inspired interface. Neutral
 surfaces, one restrained accent, consistent
 spacing, subtle shadows, short transitions.
 
-CHANGES: See change summary at the end of
-the response.
-ISSUES: View markup for several pages is in
-the truncated portion of main.php and could
-not be verified.
+ACCESSIBILITY: All focus indicators use a
+solid ring, and outline: none is never used
+without a transparent outline fallback, so
+focus remains visible in forced-colors mode.
 */
 
 /* =================================================================
@@ -98,7 +97,6 @@ not be verified.
     --surface-raised: #FFFFFF;
     --surface-sunken: var(--gray-50);
     --surface-border: var(--gray-200);
-    --surface-hover: var(--gray-100);
 
     /* -----------------------------------------------------------
        Semantic status colors
@@ -130,7 +128,6 @@ not be verified.
     --space-4: 1rem;
     --space-5: 1.25rem;
     --space-6: 1.5rem;
-    --space-7: 1.75rem;
     --space-8: 2rem;
     --space-10: 2.5rem;
     --space-12: 3rem;
@@ -146,7 +143,6 @@ not be verified.
     --radius-md: 0.5rem;
     --radius-lg: 0.75rem;
     --radius-xl: 1rem;
-    --radius-2xl: 1.5rem;
     --radius-full: 9999px;
 
     /* -----------------------------------------------------------
@@ -166,8 +162,6 @@ not be verified.
     --shadow-lg:
         0 2px 4px rgba(0, 0, 0, 0.06),
         0 8px 16px rgba(0, 0, 0, 0.06);
-    --shadow-focus:
-        0 0 0 3px rgba(232, 93, 4, 0.28);
 
     /* -----------------------------------------------------------
        Motion
@@ -185,8 +179,6 @@ not be verified.
        Layering
        ----------------------------------------------------------- */
 
-    --z-negative: -1;
-    --z-low: 1;
     --z-sticky: 100;
     --z-sidebar: 300;
     --z-toast: 9999;
@@ -220,11 +212,9 @@ not be verified.
     --text-4xl: 2.25rem;
 
     --leading-tight: 1.2;
-    --leading-snug: 1.35;
     --leading-normal: 1.5;
     --leading-relaxed: 1.65;
 
-    --weight-normal: 400;
     --weight-medium: 500;
     --weight-semibold: 600;
     --weight-bold: 700;
@@ -407,12 +397,21 @@ pre
     background: var(--surface-sunken);
 }
 
+/*
+The main content area uses overflow-x: auto,
+not hidden. The cart table can be wider than
+a 320px viewport, and hidden overflow made
+the Remove button unreachable on phones.
+Auto lets the user scroll the table instead
+of silently clipping it.
+*/
+
 .main-content
 {
     flex: 1;
     min-width: 0;
     padding: var(--space-6);
-    overflow-x: hidden;
+    overflow-x: auto;
 }
 
 /* =================================================================
@@ -533,10 +532,21 @@ pre
     transform: translateY(0.5px);
 }
 
+/*
+The focus ring is a solid var(--orange-dark),
+not the previous 28 percent blended shadow.
+The blended shadow had a contrast of 1.41:1
+against white, below the 3:1 non-text target.
+The transparent outline keeps focus visible
+in forced-colors mode, where box-shadow is
+forced to none.
+*/
+
 .btn:focus-visible
 {
-    outline: none;
-    box-shadow: var(--shadow-focus);
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px var(--orange-dark);
 }
 
 .btn:disabled,
@@ -640,9 +650,15 @@ pre
         box-shadow var(--transition-fast);
 }
 
+/*
+The placeholder uses --gray-500 (4.83:1 on
+white) instead of --gray-400 (2.54:1). The
+placeholder is text and needs 4.5:1.
+*/
+
 .form-control::placeholder
 {
-    color: var(--gray-400);
+    color: var(--gray-500);
 }
 
 .form-control:hover
@@ -652,9 +668,10 @@ pre
 
 .form-control:focus
 {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     border-color: var(--orange-dark);
-    box-shadow: var(--shadow-focus);
+    box-shadow: 0 0 0 3px var(--orange-dark);
 }
 
 .form-control:disabled
@@ -662,13 +679,6 @@ pre
     background: var(--gray-100);
     color: var(--gray-500);
     cursor: not-allowed;
-}
-
-.form-hint
-{
-    margin-top: var(--space-1);
-    font-size: var(--text-xs);
-    color: var(--gray-500);
 }
 
 textarea.form-control
@@ -755,13 +765,6 @@ select.form-control
     border-color: rgba(16, 185, 129, 0.25);
 }
 
-.alert-info
-{
-    background: var(--info-bg);
-    color: var(--info-text);
-    border-color: rgba(59, 130, 246, 0.25);
-}
-
 .alert-title
 {
     font-weight: var(--weight-semibold);
@@ -835,7 +838,9 @@ select.form-control
 
 .hero .btn-outline:focus-visible
 {
-    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.5);
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px #FFFFFF;
 }
 
 .hero .btn-primary
@@ -854,7 +859,9 @@ select.form-control
 
 .hero .btn-primary:focus-visible
 {
-    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.5);
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px #FFFFFF;
 }
 
 /* =================================================================
@@ -1220,8 +1227,9 @@ select.form-control
 
 .sidebar-toggle:focus-visible
 {
-    outline: none;
-    box-shadow: var(--shadow-lg), var(--shadow-focus);
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px var(--orange-dark);
 }
 
 /* =================================================================
@@ -1355,9 +1363,10 @@ select.form-control
 
 .cart-table input[type="number"]:focus
 {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     border-color: var(--orange-dark);
-    box-shadow: var(--shadow-focus);
+    box-shadow: 0 0 0 3px var(--orange-dark);
 }
 
 .cart-subtotal
@@ -1404,6 +1413,16 @@ select.form-control
 .order-card-header h3
 {
     font-size: var(--text-base);
+}
+
+/*
+The order card body is used by main.php. It
+had no padding in the previous stylesheet.
+*/
+
+.order-card-body
+{
+    padding: var(--space-4) var(--space-5);
 }
 
 .badge
@@ -1697,17 +1716,16 @@ select.form-control
     font-size: var(--text-sm);
 }
 
-.text-muted
-{
-    color: var(--gray-500);
-}
-
 /* =================================================================
    19. FOCUS AND ACCESSIBILITY
    =================================================================
    Visible focus is provided everywhere. The
    :focus-visible selector keeps the ring off
    mouse clicks but shows it for keyboard use.
+   Every rule uses a transparent outline plus a
+   solid box-shadow, so focus survives
+   forced-colors mode, where box-shadow is
+   forced to none.
    ================================================================= */
 
 :focus-visible
@@ -1725,15 +1743,6 @@ textarea:focus-visible,
 {
     outline: 2px solid var(--orange-dark);
     outline-offset: 2px;
-}
-
-.btn:focus-visible,
-.form-control:focus-visible,
-.sidebar-toggle:focus-visible,
-.ce-toast-close:focus-visible
-{
-    outline: none;
-    box-shadow: var(--shadow-focus);
 }
 
 /* =================================================================
@@ -1845,6 +1854,15 @@ textarea:focus-visible,
         font-size: var(--text-base);
     }
 
+    /*
+    visibility: hidden keeps the closed drawer
+    out of the tab order. It was previously
+    positioned off screen but still focusable,
+    so the first Tab press focused a link the
+    user could not see. visibility transitions
+    so the slide-out animation still plays.
+    */
+
     .sidebar
     {
         position: fixed;
@@ -1854,13 +1872,16 @@ textarea:focus-visible,
         width: 240px;
         z-index: var(--z-sidebar);
         box-shadow: var(--shadow-lg);
-        transition: left var(--transition-base);
+        transition: left var(--transition-base),
+            visibility var(--transition-base);
         overflow-y: auto;
+        visibility: hidden;
     }
 
     .sidebar.open
     {
         left: 0;
+        visibility: visible;
     }
 
     .sidebar-toggle
