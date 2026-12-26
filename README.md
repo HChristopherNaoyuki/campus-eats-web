@@ -19,7 +19,6 @@
 15. [Use of Artificial Intelligence](#use-of-artificial-intelligence)
 16. [License](#license)
 17. [Disclaimer](#disclaimer)
-18. [Notice](#notice)
 
 ## Project Description
 
@@ -873,51 +872,6 @@ SUBMIT A PULL REQUEST OR OPEN AN ISSUE ON THE CORRESPONDING GITHUB
 REPOSITORY SO THAT IT CAN BE ADDRESSED APPROPRIATELY BY THE MAINTAINERS
 OR CONTRIBUTORS.
 ```
-
-## Notice
-
-This section records information that users and
-contributors should know.
-
-- Maintenance status. I CANNOT CONFIRM whether
-  the project is actively maintained. The supplied
-  files contain no statement about maintenance.
-- Experimental status. I CANNOT CONFIRM whether
-  the project is experimental.
-- Breaking changes. I CANNOT CONFIRM whether
-  breaking changes may occur.
-- External services. The only external service
-  loaded by the pages is cdnjs, which serves
-  Font Awesome. If cdnjs is unavailable, the icons
-  will not display. The rest of the page is served
-  by your own web server. There is no payment
-  gateway, no email service, and no Firebase
-  integration in the supplied files.
-- Third-party licenses. Font Awesome has its own
-  license terms. PHP, MySQL, MariaDB, Apache,
-  Nginx, and the browsers each have their own
-  license terms. Review those terms before you
-  deploy the project.
-- Additional conditions. None were supplied. I
-  CANNOT CONFIRM any additional usage conditions.
-
-Known limitations, based on the audit report and
-the supplied files:
-
-- The vendor and standard account workflows cannot
-  be completed through the user interface as
-  supplied, because there is no verification page.
-- The administrator has no page to approve vendors
-  or verify users in the supplied files.
-- The audit report records several findings that
-  have been addressed in the files supplied in this
-  round. Those fixes have not been tested by me. I
-  am not claiming they resolve the findings until
-  they are tested.
-- The audit report notes that the project may need
-  a privacy review, because it stores names, email
-  addresses, and IP addresses. I CANNOT CONFIRM
-  compliance with any privacy law.
 
 ---
 
