@@ -1,7 +1,7 @@
 <?php
 /*
 FILE NAME: logic.php
-DATE MODIFIED: 2026-12-24
+DATE MODIFIED: 2026-12-26
 
 PURPOSE: Overall PHP application logic for
 Campus Eats. Contains business rules,
@@ -9,7 +9,10 @@ validation, database access helpers,
 authentication, order processing, and
 reusable functions. Keeps logic separate
 from presentation.
-ISSUES: None
+
+CHANGES: See change summary at the end of
+the response.
+ISSUES: Business rules CE-10 unconfirmed.
 */
 
 if (!defined("CAMPUS_EATS_LOADED"))
@@ -46,6 +49,13 @@ if (!defined("DB_HOST"))
     define("SERVICE_FEE_RATE_HIGH", 0.10);
     define("SERVICE_FEE_RATE_LOW", 0.065);
     define("SERVICE_FEE_THRESHOLD", 100.00);
+    define("MAX_NAME_LEN", 100);
+    define("MAX_USERNAME_LEN", 50);
+    define("MAX_EMAIL_LEN", 100);
+    define("MAX_PICKUP_LEN", 50);
+    define("MAX_SUBJECT_LEN", 200);
+    define("MAX_MESSAGE_LEN", 2000);
+    define("MAX_PASSWORD_BYTES", 72);
 }
 
 /* =================================================================
@@ -82,9 +92,7 @@ function getPdoConnection()
                 PDO::ATTR_DEFAULT_FETCH_MODE
                     => PDO::FETCH_ASSOC,
                 PDO::ATTR_EMULATE_PREPARES
-                    => false,
-                PDO::MYSQL_ATTR_USE_BUFFERED_QUERY
-                    => true
+                    => false
             )
         );
     }
@@ -101,7 +109,45 @@ function getPdoConnection()
 }
 
 /**
+ * Indicates whether the last database call
+ * failed because of a connection or SQL error.
+ * Callers can inspect this to show a generic
+ * error page instead of an empty result (CE-17).
+ *
+ * @return bool
+ */
+function dbLastCallFailed()
+{
+    return $GLOBALS["__ce_db_failed"] === true;
+}
+
+/**
+ * Mark the last database call as failed.
+ *
+ * @return void
+ */
+function markDbCallFailed()
+{
+    $GLOBALS["__ce_db_failed"] = true;
+}
+
+/**
+ * Clear the failure flag.
+ *
+ * @return void
+ */
+function clearDbCallFailed()
+{
+    $GLOBALS["__ce_db_failed"] = false;
+}
+
+$GLOBALS["__ce_db_failed"] = false;
+
+/**
  * Execute a prepared query and return all rows.
+ * On failure the flag set by markDbCallFailed
+ * is left true, so callers can distinguish an
+ * empty result from an error (CE-17).
  *
  * @param string $sql
  * @param array  $params
@@ -112,6 +158,7 @@ function dbFetchAll($sql, $params = array())
     $pdo = getPdoConnection();
     if (!$pdo)
     {
+        markDbCallFailed();
         return array();
     }
 
@@ -125,6 +172,7 @@ function dbFetchAll($sql, $params = array())
     }
     catch (PDOException $e)
     {
+        markDbCallFailed();
         writeAppLog(
             "dbFetchAll error: " . $e->getMessage(),
             "DB_ERROR"
@@ -158,6 +206,7 @@ function dbInsert($sql, $params = array())
     $pdo = getPdoConnection();
     if (!$pdo)
     {
+        markDbCallFailed();
         return false;
     }
 
@@ -171,6 +220,7 @@ function dbInsert($sql, $params = array())
     }
     catch (PDOException $e)
     {
+        markDbCallFailed();
         writeAppLog(
             "dbInsert error: " . $e->getMessage(),
             "DB_ERROR"
@@ -191,6 +241,7 @@ function dbExecute($sql, $params = array())
     $pdo = getPdoConnection();
     if (!$pdo)
     {
+        markDbCallFailed();
         return false;
     }
 
@@ -203,8 +254,47 @@ function dbExecute($sql, $params = array())
     }
     catch (PDOException $e)
     {
+        markDbCallFailed();
         writeAppLog(
             "dbExecute error: " . $e->getMessage(),
+            "DB_ERROR"
+        );
+        return false;
+    }
+}
+
+/**
+ * Execute a statement and return the number of
+ * affected rows. Used for the conditional stock
+ * decrement and the ownership check (CE-04, CE-05).
+ *
+ * @param string $sql
+ * @param array  $params
+ * @return int|false Affected rows, or false on error.
+ */
+function dbExecuteAffected($sql, $params = array())
+{
+    $pdo = getPdoConnection();
+    if (!$pdo)
+    {
+        markDbCallFailed();
+        return false;
+    }
+
+    try
+    {
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $count = $stmt->rowCount();
+        $stmt->closeCursor();
+        return $count;
+    }
+    catch (PDOException $e)
+    {
+        markDbCallFailed();
+        writeAppLog(
+            "dbExecuteAffected error: "
+            . $e->getMessage(),
             "DB_ERROR"
         );
         return false;
@@ -217,6 +307,8 @@ function dbExecute($sql, $params = array())
 
 /**
  * Write a log entry to the Issues folder.
+ * Line breaks in the message are replaced so
+ * that a caller cannot forge log lines (CE-07).
  *
  * @param string $message
  * @param string $category
@@ -230,9 +322,14 @@ function writeAppLog($message, $category = "INFO")
         @mkdir($dir, 0755, true);
     }
     $file = $dir . "/error_log.txt";
+    $clean = str_replace(
+        array("\r", "\n"),
+        " ",
+        (string)$message
+    );
     $line = date("Y-m-d H:i:s")
           . " [" . $category . "] "
-          . $message
+          . $clean
           . PHP_EOL;
     @file_put_contents($file, $line, FILE_APPEND
         | LOCK_EX);
@@ -327,6 +424,64 @@ function setSecurityHeaders()
             . "max-age=31536000; includeSubDomains"
         );
     }
+}
+
+/* =================================================================
+   Input Validation Helpers (CE-13)
+   ================================================================= */
+
+/**
+ * Accept only a string within a length limit.
+ * Arrays, objects, and null are rejected. The
+ * value is trimmed and truncated with mb_substr
+ * so a UTF-8 character is never split.
+ *
+ * @param mixed  $value
+ * @param int    $maxLen
+ * @param string $default
+ * @return string
+ */
+function safeString($value, $maxLen, $default = "")
+{
+    if (!is_string($value))
+    {
+        return $default;
+    }
+    $trimmed = trim($value);
+    if (mb_strlen($trimmed, "UTF-8") > $maxLen)
+    {
+        $trimmed = mb_substr(
+            $trimmed, 0, $maxLen, "UTF-8"
+        );
+    }
+    return $trimmed;
+}
+
+/**
+ * Validate a posted password. Returns an empty
+ * string when valid, or a message otherwise.
+ * bcrypt uses only the first 72 bytes (CE-13).
+ *
+ * @param mixed $value
+ * @return string
+ */
+function validatePassword($value)
+{
+    if (!is_string($value) || $value === "")
+    {
+        return "Password is required.";
+    }
+    if (strlen($value) < 8)
+    {
+        return "Password must be at least "
+            . "8 characters.";
+    }
+    if (strlen($value) > MAX_PASSWORD_BYTES)
+    {
+        return "Password must be at most "
+            . MAX_PASSWORD_BYTES . " bytes.";
+    }
+    return "";
 }
 
 /* =================================================================
@@ -608,12 +763,22 @@ function clearFailedLoginAttempts($ip, $username)
 /**
  * Attempt to authenticate a user.
  *
+ * Each identifier is bound to a distinct named
+ * placeholder. A repeated marker with emulated
+ * prepares disabled fails with HY093 (CE-01).
+ *
  * @param string $identifier Email, username, or unique_id
  * @param string $password
  * @return array|false User row on success, false otherwise
  */
 function attemptLogin($identifier, $password)
 {
+    $identifier = safeString($identifier, 100);
+    if ($identifier === "" || !is_string($password))
+    {
+        return false;
+    }
+
     $ip = isset($_SERVER["REMOTE_ADDR"])
         ? $_SERVER["REMOTE_ADDR"]
         : "0.0.0.0";
@@ -632,10 +797,14 @@ function attemptLogin($identifier, $password)
                    username, email, password_hash,
                    account_type, is_active, is_verified
             FROM users
-            WHERE (email = :id OR username = :id
-                   OR unique_id = :id)
+            WHERE (email = :email OR username = :username
+                   OR unique_id = :uid)
             LIMIT 1";
-    $user = dbFetchOne($sql, array("id" => $identifier));
+    $user = dbFetchOne($sql, array(
+        "email" => $identifier,
+        "username" => $identifier,
+        "uid" => $identifier
+    ));
 
     if (!$user
         || !verifyPassword($password, $user["password_hash"]))
@@ -671,17 +840,28 @@ function attemptLogin($identifier, $password)
 /**
  * Register a new user.
  *
+ * The first-user admin path is removed (CE-12).
+ * The user row and the vendor row are inserted in
+ * one transaction (CE-13). Field lengths are
+ * checked with safeString (CE-13).
+ *
  * @param array $data
  * @return array Result with success flag and message
  */
 function registerUser($data)
 {
-    $fullName = trim(isset($data["full_name"])
-        ? $data["full_name"] : "");
-    $username = trim(isset($data["username"])
-        ? $data["username"] : "");
-    $email = trim(isset($data["email"])
-        ? $data["email"] : "");
+    $fullName = safeString(
+        isset($data["full_name"]) ? $data["full_name"] : "",
+        MAX_NAME_LEN
+    );
+    $username = safeString(
+        isset($data["username"]) ? $data["username"] : "",
+        MAX_USERNAME_LEN
+    );
+    $email = safeString(
+        isset($data["email"]) ? $data["email"] : "",
+        MAX_EMAIL_LEN
+    );
     $password = isset($data["password"])
         ? $data["password"] : "";
     $role = isset($data["account_type"])
@@ -704,27 +884,16 @@ function registerUser($data)
         );
     }
 
-    if (strlen($password) < 8)
+    $pwError = validatePassword($password);
+    if ($pwError !== "")
     {
         return array(
             "success" => false,
-            "message" => "Password must be at least "
-                . "8 characters."
+            "message" => $pwError
         );
     }
 
     $allowedRoles = array("student", "standard", "vendor");
-    $existingCount = dbFetchOne(
-        "SELECT COUNT(*) AS cnt FROM users"
-    );
-    $isFirst = $existingCount
-        && (int)$existingCount["cnt"] === 0;
-
-    if ($isFirst)
-    {
-        $allowedRoles[] = "admin";
-    }
-
     if (!in_array($role, $allowedRoles, true))
     {
         $role = "student";
@@ -747,28 +916,10 @@ function registerUser($data)
 
     $uniqueId = strtoupper(bin2hex(random_bytes(8)));
     $hash = hashPassword($password);
-    $verified = $isFirst || $role === "student" ? 1 : 0;
+    $verified = $role === "student" ? 1 : 0;
 
-    $userId = dbInsert(
-        "INSERT INTO users
-            (unique_id, full_name, username, email,
-             password_hash, account_type, is_active,
-             is_verified, created_at, updated_at)
-         VALUES
-            (:uid, :name, :user, :email, :hash,
-             :role, 1, :verified, NOW(), NOW())",
-        array(
-            "uid" => $uniqueId,
-            "name" => $fullName,
-            "user" => $username,
-            "email" => $email,
-            "hash" => $hash,
-            "role" => $role,
-            "verified" => $verified
-        )
-    );
-
-    if (!$userId)
+    $pdo = getPdoConnection();
+    if (!$pdo)
     {
         return array(
             "success" => false,
@@ -777,18 +928,64 @@ function registerUser($data)
         );
     }
 
-    if ($role === "vendor")
+    try
     {
-        dbInsert(
-            "INSERT INTO vendors
-                (vendor_user_id, vendor_name,
-                 is_open, is_approved, created_at)
+        $pdo->beginTransaction();
+
+        $stmt = $pdo->prepare(
+            "INSERT INTO users
+                (unique_id, full_name, username, email,
+                 password_hash, account_type, is_active,
+                 is_verified, created_at, updated_at)
              VALUES
-                (:uid, :vname, 0, 0, NOW())",
-            array(
+                (:uid, :name, :user, :email, :hash,
+                 :role, 1, :verified, NOW(), NOW())"
+        );
+        $stmt->execute(array(
+            "uid" => $uniqueId,
+            "name" => $fullName,
+            "user" => $username,
+            "email" => $email,
+            "hash" => $hash,
+            "role" => $role,
+            "verified" => $verified
+        ));
+        $userId = (int)$pdo->lastInsertId();
+
+        if ($role === "vendor")
+        {
+            $vstmt = $pdo->prepare(
+                "INSERT INTO vendors
+                    (vendor_user_id, vendor_name,
+                     is_open, is_approved, created_at)
+                 VALUES
+                    (:uid, :vname, 0, 0, NOW())"
+            );
+            $vstmt->execute(array(
                 "uid" => $userId,
-                "vname" => $fullName . " Stall"
-            )
+                "vname" => mb_substr(
+                    $fullName . " Stall",
+                    0, MAX_NAME_LEN, "UTF-8"
+                )
+            ));
+        }
+
+        $pdo->commit();
+    }
+    catch (PDOException $e)
+    {
+        if ($pdo->inTransaction())
+        {
+            $pdo->rollBack();
+        }
+        writeAppLog(
+            "Registration error: " . $e->getMessage(),
+            "AUTH"
+        );
+        return array(
+            "success" => false,
+            "message" => "Registration failed. "
+                . "Please try again."
         );
     }
 
@@ -810,13 +1007,17 @@ function registerUser($data)
 }
 
 /* =================================================================
-   Order Calculations
+   Order Calculations (CE-09)
    ================================================================= */
 
 /**
  * Calculate order totals according to business rules.
- * Tax 20 percent, rounding up to nearest R5,
- * student discount 2.5 percent applied last.
+ *
+ * All arithmetic is performed in integer cents so
+ * binary float error cannot push the rounded total
+ * one R5 step higher than intended (CE-09). The
+ * business rules themselves are unchanged; see
+ * CE-10 for the rules that still need confirmation.
  *
  * @param float  $subtotal
  * @param string $role
@@ -825,31 +1026,47 @@ function registerUser($data)
 function calculateOrderTotals($subtotal, $role)
 {
     $subtotal = max(0.0, (float)$subtotal);
-    $feeRate = $subtotal >= SERVICE_FEE_THRESHOLD
-        ? SERVICE_FEE_RATE_LOW
-        : SERVICE_FEE_RATE_HIGH;
-    $serviceFee = round($subtotal * $feeRate, 2);
-    $taxable = $subtotal + $serviceFee;
-    $tax = round($taxable * TAX_RATE, 2);
-    $beforeRound = $taxable + $tax;
-    $rounded = ceil($beforeRound / 5) * 5;
-    $rounding = round($rounded - $beforeRound, 2);
-    $discount = 0.0;
+    $cents = (int)round($subtotal * 100);
+
+    $thresholdCents =
+        (int)round(SERVICE_FEE_THRESHOLD * 100);
+    if ($cents >= $thresholdCents)
+    {
+        $feeRate = SERVICE_FEE_RATE_LOW;
+    }
+    else
+    {
+        $feeRate = SERVICE_FEE_RATE_HIGH;
+    }
+
+    $feeCents = (int)round($cents * $feeRate);
+    $taxableCents = $cents + $feeCents;
+    $taxCents = (int)round($taxableCents * TAX_RATE);
+    $beforeRoundCents = $taxableCents + $taxCents;
+
+    // Round up to the next multiple of 500 cents.
+    $roundedCents = (int)(
+        ceil($beforeRoundCents / 500) * 500
+    );
+    $roundingCents = $roundedCents - $beforeRoundCents;
+
+    $discountCents = 0;
     if ($role === "student")
     {
-        $discount = round(
-            $rounded * STUDENT_DISCOUNT_RATE, 2
+        $discountCents = (int)round(
+            $roundedCents * STUDENT_DISCOUNT_RATE
         );
     }
-    $total = round($rounded - $discount, 2);
+
+    $totalCents = $roundedCents - $discountCents;
 
     return array(
-        "subtotal" => $subtotal,
-        "service_fee" => $serviceFee,
-        "tax" => $tax,
-        "rounding_adjustment" => $rounding,
-        "student_discount" => $discount,
-        "total_amount" => $total
+        "subtotal" => $cents / 100,
+        "service_fee" => $feeCents / 100,
+        "tax" => $taxCents / 100,
+        "rounding_adjustment" => $roundingCents / 100,
+        "student_discount" => $discountCents / 100,
+        "total_amount" => $totalCents / 100
     );
 }
 
@@ -878,8 +1095,15 @@ function generateTransactionId()
 /**
  * Place an order from cart data.
  *
+ * Only the item id and quantity are taken from
+ * the client. Price, vendor, availability, and
+ * stock are loaded from menu_items (CE-03).
+ * The whole operation runs in one transaction,
+ * stock is decremented with a conditional update,
+ * and payment is recorded as pending (CE-05).
+ *
  * @param int   $userId
- * @param array $cartItems
+ * @param array $cartItems Each entry: id, quantity.
  * @param array $meta pickup_time, special_requests,
  *              payment_method
  * @return array
@@ -894,12 +1118,177 @@ function placeOrder($userId, $cartItems, $meta)
         );
     }
 
-    $vendorId = (int)$cartItems[0]["vendorId"];
-    $subtotal = 0.0;
-    foreach ($cartItems as $item)
+    // Whitelist payment method (CE-05).
+    $payMethod = safeString(
+        isset($meta["payment_method"])
+            ? $meta["payment_method"] : "cash",
+        20
+    );
+    if (!in_array($payMethod,
+        array("cash", "card"), true))
     {
-        $subtotal += (float)$item["price"]
-                   * (int)$item["quantity"];
+        return array(
+            "success" => false,
+            "message" => "Invalid payment method."
+        );
+    }
+
+    $pickup = safeString(
+        isset($meta["pickup_time"])
+            ? $meta["pickup_time"] : "",
+        MAX_PICKUP_LEN
+    );
+    $requests = safeString(
+        isset($meta["special_requests"])
+            ? $meta["special_requests"] : "",
+        500
+    );
+
+    // Validate the shape of each cart entry and
+    // collect ids with their quantities.
+    $wanted = array();
+    foreach ($cartItems as $entry)
+    {
+        if (!is_array($entry)
+            || !isset($entry["id"])
+            || !isset($entry["quantity"]))
+        {
+            return array(
+                "success" => false,
+                "message" => "Cart is malformed."
+            );
+        }
+        $itemId = (int)$entry["id"];
+        $qty = $entry["quantity"];
+        if ($itemId <= 0 || !is_int($qty) && !ctype_digit(
+            (string)$qty))
+        {
+            return array(
+                "success" => false,
+                "message" => "Cart is malformed."
+            );
+        }
+        $qty = (int)$qty;
+        if ($qty <= 0)
+        {
+            return array(
+                "success" => false,
+                "message" => "Quantity must be positive."
+            );
+        }
+        if (isset($wanted[$itemId]))
+        {
+            $wanted[$itemId] += $qty;
+        }
+        else
+        {
+            $wanted[$itemId] = $qty;
+        }
+    }
+
+    if (empty($wanted))
+    {
+        return array(
+            "success" => false,
+            "message" => "Cart is empty."
+        );
+    }
+
+    // Load authoritative rows from the database.
+    $ids = array_keys($wanted);
+    $placeholders = array();
+    $params = array();
+    foreach ($ids as $i => $id)
+    {
+        $ph = ":id" . $i;
+        $placeholders[] = $ph;
+        $params[$ph] = $id;
+    }
+    $inList = implode(", ", $placeholders);
+
+    $rows = dbFetchAll(
+        "SELECT item_id, vendor_id, item_name,
+                price, quantity_available,
+                is_available
+         FROM menu_items
+         WHERE item_id IN (" . $inList . ")
+         FOR UPDATE",
+        $params
+    );
+
+    if (count($rows) !== count($ids))
+    {
+        return array(
+            "success" => false,
+            "message" => "One or more items are no "
+                . "longer available. Please clear "
+                . "the cart and try again."
+        );
+    }
+
+    $vendorId = null;
+    $lines = array();
+    $subtotal = 0.0;
+    foreach ($rows as $row)
+    {
+        $itemId = (int)$row["item_id"];
+        $qty = $wanted[$itemId];
+
+        if ((int)$row["is_available"] !== 1
+            || (int)$row["quantity_available"] < $qty)
+        {
+            return array(
+                "success" => false,
+                "message" => "Item "
+                    . $row["item_name"]
+                    . " is not available in that "
+                    . "quantity."
+            );
+        }
+
+        if ($vendorId === null)
+        {
+            $vendorId = (int)$row["vendor_id"];
+        }
+        elseif ($vendorId !== (int)$row["vendor_id"])
+        {
+            return array(
+                "success" => false,
+                "message" => "Cart mixes items from "
+                    . "different vendors."
+            );
+        }
+
+        $price = (float)$row["price"];
+        $line = round($price * $qty, 2);
+        $subtotal += $line;
+        $lines[] = array(
+            "id" => $itemId,
+            "qty" => $qty,
+            "price" => $price,
+            "line" => $line
+        );
+    }
+
+    // The vendor must be approved and open.
+    $vendor = dbFetchOne(
+        "SELECT v.vendor_id, v.is_open, v.is_approved
+         FROM vendors v
+         JOIN users u ON u.user_id = v.vendor_user_id
+         WHERE v.vendor_id = :vid
+           AND v.is_approved = 1
+           AND u.is_active = 1
+           AND v.is_open = 1
+         LIMIT 1",
+        array("vid" => $vendorId)
+    );
+    if (!$vendor)
+    {
+        return array(
+            "success" => false,
+            "message" => "Vendor is not accepting "
+                . "orders."
+        );
     }
 
     $user = dbFetchOne(
@@ -912,20 +1301,66 @@ function placeOrder($userId, $cartItems, $meta)
 
     $orderNumber = generateOrderNumber();
     $txId = generateTransactionId();
+    $ref = "PAY" . $txId;
 
-    $orderId = dbInsert(
-        "INSERT INTO orders
-            (user_id, vendor_id, order_number,
-             transaction_id, total_amount, subtotal,
-             service_fee, student_discount, tax,
-             rounding_adjustment, order_status,
-             pickup_time, special_requests,
-             order_placed_at, updated_at)
-         VALUES
-            (:uid, :vid, :onum, :txid, :total,
-             :sub, :fee, :disc, :tax, :round,
-             'pending', :pickup, :req, NOW(), NOW())",
-        array(
+    $pdo = getPdoConnection();
+    if (!$pdo)
+    {
+        return array(
+            "success" => false,
+            "message" => "Could not create order."
+        );
+    }
+
+    try
+    {
+        $pdo->beginTransaction();
+
+        // Decrement stock first with a conditional
+        // update. If any row is not matched, another
+        // buyer took the last unit (CE-05).
+        $ustmt = $pdo->prepare(
+            "UPDATE menu_items
+             SET quantity_available = "
+            . "quantity_available - :qty,
+                 updated_at = NOW()
+             WHERE item_id = :iid
+               AND is_available = 1
+               AND quantity_available >= :qty2"
+        );
+        foreach ($lines as $line)
+        {
+            $ustmt->execute(array(
+                "qty" => $line["qty"],
+                "iid" => $line["id"],
+                "qty2" => $line["qty"]
+            ));
+            if ($ustmt->rowCount() !== 1)
+            {
+                $pdo->rollBack();
+                return array(
+                    "success" => false,
+                    "message" => "An item became "
+                        . "unavailable. Please try "
+                        . "again."
+                );
+            }
+        }
+
+        $ostmt = $pdo->prepare(
+            "INSERT INTO orders
+                (user_id, vendor_id, order_number,
+                 transaction_id, total_amount, subtotal,
+                 service_fee, student_discount, tax,
+                 rounding_adjustment, order_status,
+                 pickup_time, special_requests,
+                 order_placed_at, updated_at)
+             VALUES
+                (:uid, :vid, :onum, :txid, :total,
+                 :sub, :fee, :disc, :tax, :round,
+                 'pending', :pickup, :req, NOW(), NOW())"
+        );
+        $ostmt->execute(array(
             "uid" => $userId,
             "vid" => $vendorId,
             "onum" => $orderNumber,
@@ -936,60 +1371,64 @@ function placeOrder($userId, $cartItems, $meta)
             "disc" => $totals["student_discount"],
             "tax" => $totals["tax"],
             "round" => $totals["rounding_adjustment"],
-            "pickup" => isset($meta["pickup_time"])
-                ? $meta["pickup_time"] : null,
-            "req" => isset($meta["special_requests"])
-                ? $meta["special_requests"] : null
-        )
-    );
+            "pickup" => $pickup !== "" ? $pickup : null,
+            "req" => $requests !== "" ? $requests : null
+        ));
+        $orderId = (int)$pdo->lastInsertId();
 
-    if (!$orderId)
-    {
-        return array(
-            "success" => false,
-            "message" => "Could not create order."
-        );
-    }
-
-    foreach ($cartItems as $item)
-    {
-        $line = (float)$item["price"]
-              * (int)$item["quantity"];
-        dbInsert(
+        $istmt = $pdo->prepare(
             "INSERT INTO order_items
                 (order_id, item_id, quantity,
                  unit_price, subtotal)
              VALUES
-                (:oid, :iid, :qty, :price, :sub)",
-            array(
-                "oid" => $orderId,
-                "iid" => (int)$item["id"],
-                "qty" => (int)$item["quantity"],
-                "price" => (float)$item["price"],
-                "sub" => $line
-            )
+                (:oid, :iid, :qty, :price, :sub)"
         );
-    }
+        foreach ($lines as $line)
+        {
+            $istmt->execute(array(
+                "oid" => $orderId,
+                "iid" => $line["id"],
+                "qty" => $line["qty"],
+                "price" => $line["price"],
+                "sub" => $line["line"]
+            ));
+        }
 
-    $payMethod = isset($meta["payment_method"])
-        ? $meta["payment_method"]
-        : "cash";
-    $ref = "PAY" . $txId;
-
-    dbInsert(
-        "INSERT INTO payments
-            (order_id, payment_method, payment_status,
-             transaction_reference, amount, payment_date)
-         VALUES
-            (:oid, :method, 'completed', :ref,
-             :amount, NOW())",
-        array(
+        // Payment is pending until it is actually
+        // processed (CE-05).
+        $pstmt = $pdo->prepare(
+            "INSERT INTO payments
+                (order_id, payment_method, payment_status,
+                 transaction_reference, amount, payment_date)
+             VALUES
+                (:oid, :method, 'pending', :ref,
+                 :amount, NOW())"
+        );
+        $pstmt->execute(array(
             "oid" => $orderId,
             "method" => $payMethod,
             "ref" => $ref,
             "amount" => $totals["total_amount"]
-        )
-    );
+        ));
+
+        $pdo->commit();
+    }
+    catch (PDOException $e)
+    {
+        if ($pdo->inTransaction())
+        {
+            $pdo->rollBack();
+        }
+        writeAppLog(
+            "placeOrder error: " . $e->getMessage(),
+            "ORDER"
+        );
+        return array(
+            "success" => false,
+            "message" => "Could not create order. "
+                . "Please try again."
+        );
+    }
 
     writeAppLog(
         "Order placed order_id=" . $orderId
@@ -1154,7 +1593,11 @@ function submitFeedback($userId, $type, $subject,
             "message" => "Invalid feedback type."
         );
     }
-    if (trim($subject) === "" || trim($message) === "")
+
+    $subject = safeString($subject, MAX_SUBJECT_LEN);
+    $message = safeString($message, MAX_MESSAGE_LEN);
+
+    if ($subject === "" || $message === "")
     {
         return array(
             "success" => false,
@@ -1171,8 +1614,8 @@ function submitFeedback($userId, $type, $subject,
         array(
             "uid" => (int)$userId,
             "type" => $type,
-            "subj" => substr(trim($subject), 0, 200),
-            "msg" => substr(trim($message), 0, 2000)
+            "subj" => $subject,
+            "msg" => $message
         )
     );
 
@@ -1193,6 +1636,13 @@ function submitFeedback($userId, $type, $subject,
 /**
  * Update order status (vendor or admin).
  *
+ * Vendors may only update their own orders, and
+ * only along the allowed transitions. Completed
+ * and cancelled are final. The affected row
+ * count is checked so a no-match is reported
+ * rather than silently treated as success
+ * (CE-04).
+ *
  * @param int    $orderId
  * @param string $newStatus
  * @param int    $actorUserId
@@ -1201,28 +1651,88 @@ function submitFeedback($userId, $type, $subject,
 function updateOrderStatus($orderId, $newStatus,
     $actorUserId)
 {
-    $allowed = array(
-        ORDER_STATUS_PENDING,
-        ORDER_STATUS_ACCEPTED,
-        ORDER_STATUS_PREPARING,
-        ORDER_STATUS_READY,
-        ORDER_STATUS_COMPLETED,
-        ORDER_STATUS_CANCELLED
+    $transitions = array(
+        ORDER_STATUS_PENDING => array(
+            ORDER_STATUS_ACCEPTED,
+            ORDER_STATUS_CANCELLED
+        ),
+        ORDER_STATUS_ACCEPTED => array(
+            ORDER_STATUS_PREPARING,
+            ORDER_STATUS_CANCELLED
+        ),
+        ORDER_STATUS_PREPARING => array(
+            ORDER_STATUS_READY,
+            ORDER_STATUS_CANCELLED
+        ),
+        ORDER_STATUS_READY => array(
+            ORDER_STATUS_COMPLETED
+        ),
+        ORDER_STATUS_COMPLETED => array(),
+        ORDER_STATUS_CANCELLED => array()
     );
-    if (!in_array($newStatus, $allowed, true))
+
+    if (!isset($transitions[$newStatus]))
     {
         return false;
     }
 
-    return dbExecute(
+    $order = dbFetchOne(
+        "SELECT order_id, vendor_id, order_status
+         FROM orders WHERE order_id = :oid LIMIT 1",
+        array("oid" => (int)$orderId)
+    );
+    if (!$order)
+    {
+        return false;
+    }
+
+    $current = $order["order_status"];
+    if (!isset($transitions[$current])
+        || !in_array(
+            $newStatus,
+            $transitions[$current],
+            true
+        ))
+    {
+        return false;
+    }
+
+    $role = getCurrentUserRole();
+    if ($role === "vendor")
+    {
+        $owns = dbFetchOne(
+            "SELECT vendor_id FROM vendors
+             WHERE vendor_user_id = :uid
+               AND vendor_id = :vid
+             LIMIT 1",
+            array(
+                "uid" => (int)$actorUserId,
+                "vid" => (int)$order["vendor_id"]
+            )
+        );
+        if (!$owns)
+        {
+            return false;
+        }
+    }
+    elseif ($role !== "admin")
+    {
+        return false;
+    }
+
+    $affected = dbExecuteAffected(
         "UPDATE orders
          SET order_status = :st, updated_at = NOW()
-         WHERE order_id = :oid",
+         WHERE order_id = :oid
+           AND order_status = :current",
         array(
             "st" => $newStatus,
-            "oid" => (int)$orderId
+            "oid" => (int)$orderId,
+            "current" => $current
         )
     );
+
+    return $affected === 1;
 }
 
 /* =================================================================

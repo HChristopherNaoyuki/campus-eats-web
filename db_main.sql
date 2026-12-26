@@ -1,13 +1,37 @@
 /*
 FILE NAME: db_main.sql
-DATE MODIFIED: 2026-12-24
+DATE MODIFIED: 2026-12-26
 
-PURPOSE: Centralised MySQL schema and supporting
-statements for Campus Eats. Defines all tables,
-indexes, constraints, and seed helpers required
-by the application. Contains pure SQL only.
-ISSUES: None
+PURPOSE: Centralised MySQL/MariaDB schema and
+supporting statements for Campus Eats. Defines
+all tables, indexes, constraints, and seed
+helpers required by the application. Contains
+pure SQL only.
+
+CHANGES: Duplicate indexes removed and the
+MariaDB-only ADD INDEX IF NOT EXISTS syntax
+replaced with a portable form (CE-15). The
+cascade on financial records is restricted so
+deleting a user does not erase orders and
+payments (CE-15).
+
+ISSUES: Target engine must be confirmed.
+This script is written to run on MariaDB 10.11
+and Oracle MySQL 8.0. The CREATE DATABASE line
+is commented out because the engine choice
+affects the statement that follows. Uncomment
+the matching block for the chosen engine.
 */
+
+-- MariaDB 10.11:
+-- CREATE DATABASE IF NOT EXISTS campus_eats
+--   CHARACTER SET utf8mb4
+--   COLLATE utf8mb4_unicode_ci;
+
+-- Oracle MySQL 8.0:
+-- CREATE DATABASE IF NOT EXISTS campus_eats
+--   CHARACTER SET utf8mb4
+--   COLLATE utf8mb4_0900_ai_ci;
 
 USE campus_eats;
 
@@ -31,9 +55,7 @@ CREATE TABLE IF NOT EXISTS users
     INDEX idx_account_type (account_type),
     INDEX idx_is_active (is_active),
     INDEX idx_is_verified (is_verified),
-    INDEX idx_email (email),
-    INDEX idx_username (username),
-    INDEX idx_unique_id (unique_id)
+    INDEX idx_role_active (account_type, is_active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   COLLATE=utf8mb4_unicode_ci;
 
@@ -85,10 +107,8 @@ CREATE TABLE IF NOT EXISTS menu_items
     CONSTRAINT chk_menu_items_quantity
         CHECK (quantity_available >= 0),
     INDEX idx_menu_vendor_id (vendor_id),
-    INDEX idx_is_available (is_available),
     INDEX idx_category (category),
     INDEX idx_price (price),
-    INDEX idx_quantity_available (quantity_available),
     INDEX idx_vendor_available
         (vendor_id, is_available)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
@@ -119,22 +139,24 @@ CREATE TABLE IF NOT EXISTS orders
     CONSTRAINT fk_orders_user
         FOREIGN KEY (user_id)
         REFERENCES users(user_id)
-        ON DELETE CASCADE,
+        ON DELETE RESTRICT,
     CONSTRAINT fk_orders_vendor
         FOREIGN KEY (vendor_id)
         REFERENCES vendors(vendor_id)
-        ON DELETE CASCADE,
+        ON DELETE RESTRICT,
     CONSTRAINT chk_orders_total
         CHECK (total_amount >= 0),
-    INDEX idx_user_id (user_id),
-    INDEX idx_vendor_id (vendor_id),
     INDEX idx_order_status (order_status),
     INDEX idx_order_placed_at (order_placed_at),
     INDEX idx_pickup_time (pickup_time),
     INDEX idx_user_vendor (user_id, vendor_id),
     INDEX idx_vendor_status (vendor_id, order_status),
     INDEX idx_transaction_id (transaction_id),
-    INDEX idx_total_amount (total_amount)
+    INDEX idx_total_amount (total_amount),
+    INDEX idx_user_vendor_status
+        (user_id, vendor_id, order_status),
+    INDEX idx_status_created
+        (order_status, order_placed_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   COLLATE=utf8mb4_unicode_ci;
 
@@ -184,8 +206,8 @@ CREATE TABLE IF NOT EXISTS payments
     INDEX idx_payment_status (payment_status),
     INDEX idx_payment_date (payment_date),
     INDEX idx_payment_method (payment_method),
-    INDEX idx_transaction_reference
-        (transaction_reference)
+    INDEX idx_order_status
+        (order_id, payment_status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   COLLATE=utf8mb4_unicode_ci;
 
@@ -207,7 +229,9 @@ CREATE TABLE IF NOT EXISTS complaints_compliments
     INDEX idx_is_resolved (is_resolved),
     INDEX idx_feedback_created_at (created_at),
     INDEX idx_type_resolved
-        (entry_type, is_resolved, created_at)
+        (entry_type, is_resolved, created_at),
+    INDEX idx_user_resolved
+        (user_id, is_resolved)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   COLLATE=utf8mb4_unicode_ci;
 
@@ -263,8 +287,7 @@ CREATE TABLE IF NOT EXISTS firebase_sync_state
                  ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uq_user_node_record
         (user_id, node, record_key),
-    INDEX idx_user_id (user_id),
-    INDEX idx_synced_at (synced_at),
+    INDEX idx_sync_synced_at (synced_at),
     CONSTRAINT fk_sync_state_user
         FOREIGN KEY (user_id)
         REFERENCES users(user_id)
@@ -274,27 +297,11 @@ CREATE TABLE IF NOT EXISTS firebase_sync_state
 
 SET FOREIGN_KEY_CHECKS = 1;
 
-/* Performance indexes */
-ALTER TABLE orders
-    ADD INDEX IF NOT EXISTS idx_user_vendor_status
-    (user_id, vendor_id, order_status);
-
-ALTER TABLE orders
-    ADD INDEX IF NOT EXISTS idx_status_created
-    (order_status, order_placed_at);
-
-ALTER TABLE menu_items
-    ADD INDEX IF NOT EXISTS idx_vendor_available
-    (vendor_id, is_available);
-
-ALTER TABLE payments
-    ADD INDEX IF NOT EXISTS idx_order_status
-    (order_id, payment_status);
-
-ALTER TABLE users
-    ADD INDEX IF NOT EXISTS idx_role_active
-    (account_type, is_active);
-
-ALTER TABLE complaints_compliments
-    ADD INDEX IF NOT EXISTS idx_user_resolved
-    (user_id, is_resolved);
+/*
+The ADD INDEX IF NOT EXISTS statements that
+previously appeared here are MariaDB-only and
+failing on Oracle MySQL. The performance
+indexes they created are now declared inline in
+the CREATE TABLE statements above, so the
+ALTER statements are no longer required.
+*/

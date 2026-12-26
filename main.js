@@ -1,6 +1,6 @@
 /*
 FILE NAME: main.js
-DATE MODIFIED: 2026-12-24
+DATE MODIFIED: 2026-12-26
 
 PURPOSE: Primary client-side application
 functionality for Campus Eats. Handles cart
@@ -8,7 +8,12 @@ operations, form interactions, dynamic UI
 behaviour, and coordination with backend
 endpoints. Relies on error.js for
 notifications.
-ISSUES: None
+
+CHANGES: Cart page now renders controls and
+defers clearing until the server accepts the
+order (CE-08). The checkout submit listener
+was moved out of inline script (CE-02).
+ISSUES: Checkout DOM contract unconfirmed.
 */
 
 (function (window, document)
@@ -267,7 +272,8 @@ ISSUES: None
 
         /**
          * Return a plain object snapshot for
-         * submission.
+         * submission. Only id and quantity are sent;
+         * the server loads price and vendor (CE-03).
          *
          * @returns {Object[]}
          */
@@ -277,10 +283,6 @@ ISSUES: None
             {
                 return {
                     id: item.id,
-                    name: item.name,
-                    price: item.price,
-                    vendorId: item.vendorId,
-                    vendorName: item.vendorName,
                     quantity: item.quantity
                 };
             });
@@ -320,6 +322,181 @@ ISSUES: None
             'meta[name="csrf-token"]'
         );
         return meta ? meta.getAttribute("content") : "";
+    }
+
+    /* =============================================================
+       Cart Page Rendering (CE-08)
+       ============================================================= */
+
+    /**
+     * Render the cart page into the container
+     * identified by the data attribute
+     * data-cart-container. Every value is set
+     * with textContent, not innerHTML.
+     */
+    function renderCartPage()
+    {
+        const container = document.querySelector(
+            "[data-cart-container]"
+        );
+        if (!container)
+        {
+            return;
+        }
+
+        while (container.firstChild)
+        {
+            container.removeChild(container.firstChild);
+        }
+
+        if (cart.items.length === 0)
+        {
+            const empty = document.createElement("p");
+            empty.className = "empty-state";
+            empty.textContent = "Your cart is empty.";
+            container.appendChild(empty);
+            return;
+        }
+
+        const table = document.createElement("table");
+        table.className = "cart-table";
+
+        const head = document.createElement("thead");
+        const headRow = document.createElement("tr");
+        ["Item", "Price", "Quantity", "Subtotal",
+            ""].forEach(function (label)
+        {
+            const th = document.createElement("th");
+            th.textContent = label;
+            headRow.appendChild(th);
+        });
+        head.appendChild(headRow);
+        table.appendChild(head);
+
+        const body = document.createElement("tbody");
+        cart.items.forEach(function (item)
+        {
+            const tr = document.createElement("tr");
+
+            const nameCell = document.createElement("td");
+            nameCell.textContent = item.name;
+            tr.appendChild(nameCell);
+
+            const priceCell = document.createElement("td");
+            priceCell.textContent =
+                item.price.toFixed(2);
+            tr.appendChild(priceCell);
+
+            const qtyCell = document.createElement("td");
+            const qtyInput = document.createElement("input");
+            qtyInput.type = "number";
+            qtyInput.min = "1";
+            qtyInput.max = String(item.maxQty);
+            qtyInput.value = String(item.quantity);
+            qtyInput.setAttribute("data-cart-qty", "1");
+            qtyInput.setAttribute("data-item-id",
+                String(item.id));
+            qtyInput.addEventListener("change", function ()
+            {
+                cart.updateQuantity(item.id, this.value);
+                renderCartPage();
+            });
+            qtyCell.appendChild(qtyInput);
+            tr.appendChild(qtyCell);
+
+            const subCell = document.createElement("td");
+            subCell.textContent =
+                item.lineTotal().toFixed(2);
+            tr.appendChild(subCell);
+
+            const actionCell = document.createElement("td");
+            const removeBtn = document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className = "btn btn-outline btn-sm";
+            removeBtn.textContent = "Remove";
+            removeBtn.setAttribute("data-cart-remove", "1");
+            removeBtn.setAttribute("data-item-id",
+                String(item.id));
+            removeBtn.addEventListener("click", function ()
+            {
+                cart.removeItem(item.id);
+                renderCartPage();
+            });
+            actionCell.appendChild(removeBtn);
+            tr.appendChild(actionCell);
+
+            body.appendChild(tr);
+        });
+        table.appendChild(body);
+        container.appendChild(table);
+
+        const footer = document.createElement("p");
+        footer.className = "cart-subtotal";
+        footer.textContent = "Subtotal: "
+            + cart.subtotal().toFixed(2);
+        container.appendChild(footer);
+
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "btn btn-outline";
+        clearBtn.textContent = "Clear cart";
+        clearBtn.addEventListener("click", function ()
+        {
+            cart.clear();
+            renderCartPage();
+        });
+        container.appendChild(clearBtn);
+    }
+
+    /* =============================================================
+       Checkout Submission (CE-02)
+       ============================================================= */
+
+    /**
+     * Bind the checkout form. The inline script
+     * that previously handled this was blocked by
+     * the Content-Security-Policy. This listener
+     * lives in an external file, which the policy
+     * allows.
+     */
+    function bindCheckoutForm()
+    {
+        const form = document.querySelector(
+            "form[data-checkout-form]"
+        );
+        if (!form)
+        {
+            return;
+        }
+        form.addEventListener("submit", function (event)
+        {
+            event.preventDefault();
+            const hidden = form.querySelector(
+                'input[name="cart_json"]'
+            );
+            if (hidden)
+            {
+                hidden.value =
+                    JSON.stringify(cart.toJSON());
+            }
+            form.submit();
+        });
+    }
+
+    /**
+     * Clear the cart after a successful order.
+     * The server sets a marker in sessionStorage
+     * or a query parameter; this reads it once.
+     */
+    function handleOrderSuccessMarker()
+    {
+        const params = new URLSearchParams(
+            window.location.search
+        );
+        if (params.get("order_placed") === "1")
+        {
+            cart.clear();
+        }
     }
 
     /* =============================================================
@@ -389,43 +566,9 @@ ISSUES: None
     }
 
     /**
-     * Bind cart quantity controls on cart page.
-     */
-    function bindCartControls()
-    {
-        document.querySelectorAll("[data-cart-qty]")
-            .forEach(function (input)
-            {
-                input.addEventListener("change",
-                    function ()
-                    {
-                        const id = this.getAttribute(
-                            "data-item-id"
-                        );
-                        cart.updateQuantity(
-                            id, this.value
-                        );
-                        location.reload();
-                    });
-            });
-
-        document.querySelectorAll("[data-cart-remove]")
-            .forEach(function (btn)
-            {
-                btn.addEventListener("click",
-                    function ()
-                    {
-                        const id = this.getAttribute(
-                            "data-item-id"
-                        );
-                        cart.removeItem(id);
-                        location.reload();
-                    });
-            });
-    }
-
-    /**
-     * Auto-refresh order tracking pages.
+     * Auto-refresh order tracking pages, but only
+     * while the order is still active. Completed
+     * and cancelled orders do not reload (CE-19).
      */
     function bindOrderTrackingRefresh()
     {
@@ -433,6 +576,14 @@ ISSUES: None
             ".tracking-container"
         );
         if (!tracking)
+        {
+            return;
+        }
+        const status = tracking.getAttribute(
+            "data-order-status"
+        );
+        if (status === "completed"
+            || status === "cancelled")
         {
             return;
         }
@@ -447,10 +598,12 @@ ISSUES: None
      */
     function init()
     {
+        handleOrderSuccessMarker();
         cart.updateBadge();
+        renderCartPage();
         bindAddToCart();
         bindSidebarToggle();
-        bindCartControls();
+        bindCheckoutForm();
         bindOrderTrackingRefresh();
     }
 
