@@ -824,9 +824,6 @@ project and are visible in the source files:
   technologies listed in the Technology Stack
   section.
 
-I CANNOT CONFIRM any tutorial, course, or
-documentation that the project was based on.
-
 ## Use of Artificial Intelligence
 
 ```
